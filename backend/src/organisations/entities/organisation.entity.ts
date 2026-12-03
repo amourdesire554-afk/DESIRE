@@ -9,6 +9,7 @@ import {
 import type { Relation } from 'typeorm';
 
 import { EntrepriseEntity } from '../../entreprises/entities/entreprise.entity.js';
+import { OrganisationMembreEntity } from './organisation-membre.entity.js';
 
 @Entity('organisations')
 export class OrganisationEntity {
@@ -23,6 +24,9 @@ export class OrganisationEntity {
 
   @OneToMany(() => EntrepriseEntity, (entreprise) => entreprise.organisation)
   entreprises: Relation<EntrepriseEntity[]>;
+
+  @OneToMany(() => OrganisationMembreEntity, (membre) => membre.organisation)
+  membres: Relation<OrganisationMembreEntity[]>;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
