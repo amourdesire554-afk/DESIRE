@@ -99,6 +99,7 @@ function App() {
   const [clientTaxIdentifier, setClientTaxIdentifier] = useState('')
   const [clientMessage, setClientMessage] = useState('')
   const [clientBusy, setClientBusy] = useState(false)
+  const [clientImportPreview, setClientImportPreview] = useState(null)
   const clientFileInput = useRef(null)
 
   useEffect(() => {
@@ -365,10 +366,26 @@ function App() {
     }
   }
 
-  async function importClients(event) {
+  async function prepareClientImport(event) {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
+
+    try {
+      if (file.size > 10 * 1024 * 1024) throw new Error('Le fichier CSV doit faire moins de 10 Mo.')
+      const rows = parseClientsCsv(await file.text())
+      setClientImportPreview({ fileName: file.name, rows })
+      setClientMessage('')
+    } catch (error) {
+      setClientImportPreview(null)
+      setClientMessage(error.message || 'Impossible de lire ce fichier CSV.')
+    }
+  }
+
+  async function confirmClientImport() {
+    if (!clientImportPreview) return
+    const validRows = clientImportPreview.rows.filter((row) => row.errors.length === 0)
+    if (!validRows.length) return
 
     setClientBusy(true)
     setClientMessage('')
@@ -376,27 +393,36 @@ function App() {
     let failed = 0
     const rowErrors = []
     try {
-      if (file.size > 10 * 1024 * 1024) throw new Error('Le fichier CSV doit faire moins de 10 Mo.')
-      const items = parseClientsCsv(await file.text())
-      for (let offset = 0; offset < items.length; offset += 15) {
+      for (let offset = 0; offset < validRows.length; offset += 15) {
+        const batch = validRows.slice(offset, offset + 15)
         const result = await requestBackend(session, `/organisations/${organisation.id}/clients/import`, {
           method: 'POST',
-          body: JSON.stringify({ items: items.slice(offset, offset + 15) }),
+          body: JSON.stringify({ items: batch.map((row) => row.item) }),
         })
         imported += result.imported ?? 0
         failed += result.failed ?? 0
-        rowErrors.push(...(result.errors ?? []).map((error) => ({ ...error, row: error.row + offset })))
+        rowErrors.push(...(result.errors ?? []).map((error) => ({
+          ...error,
+          row: batch[error.row - 2]?.line ?? error.row + offset,
+        })))
       }
-      const errorSummary = rowErrors.slice(0, 5).map((error) => `Ligne ${error.row} : ${error.message}`).join(' · ')
-      setClientMessage(`Import terminé : ${imported} client${imported > 1 ? 's' : ''} importé${imported > 1 ? 's' : ''}${failed ? `, ${failed} ligne${failed > 1 ? 's' : ''} ignorée${failed > 1 ? 's' : ''}` : ''}.${errorSummary ? ` ${errorSummary}` : ''}`)
+      const invalidRows = clientImportPreview.rows.filter((row) => row.errors.length > 0)
+      const errorSummary = [
+        ...invalidRows.slice(0, 3).map((row) => `Ligne ${row.line} : ${row.errors.join(', ')}`),
+        ...rowErrors.slice(0, Math.max(0, 5 - invalidRows.length)).map((error) => `Ligne ${error.row} : ${error.message}`),
+      ].join(' · ')
+      const skipped = invalidRows.length + failed
+      setClientMessage(`Import terminé : ${imported} client${imported > 1 ? 's' : ''} importé${imported > 1 ? 's' : ''}${skipped ? `, ${skipped} ligne${skipped > 1 ? 's' : ''} ignorée${skipped > 1 ? 's' : ''}` : ''}.${errorSummary ? ` ${errorSummary}` : ''}`)
+      setClientImportPreview(null)
       setClientPage(0)
       setClientsLoading(true)
       setClientReloadKey((current) => current + 1)
     } catch (error) {
       setClientMessage(imported || failed
         ? `Import interrompu après ${imported} client${imported > 1 ? 's' : ''} importé${imported > 1 ? 's' : ''} : ${error.message}`
-        : error.message || 'Impossible d’importer ce fichier CSV.')
+        : error.message || 'Impossible d’importer le fichier CSV.')
       if (imported || failed) {
+        setClientImportPreview(null)
         setClientsLoading(true)
         setClientReloadKey((current) => current + 1)
       }
@@ -755,7 +781,7 @@ function App() {
               <div className="panel-header">
                 <div><h3>Répertoire clients</h3><p>Les clients sont isolés dans l’organisation active.</p></div>
                 <div className="client-tools">
-                  <input ref={clientFileInput} className="visually-hidden" type="file" accept=".csv,text/csv" onChange={importClients} disabled={clientBusy} />
+                  <input ref={clientFileInput} className="visually-hidden" type="file" accept=".csv,text/csv" onChange={prepareClientImport} disabled={clientBusy} />
                   <div className="client-transfer">
                     <button className="secondary-button" type="button" onClick={() => clientFileInput.current?.click()} disabled={clientBusy}>Importer CSV</button>
                     <button className="secondary-button" type="button" onClick={exportClients} disabled={clientBusy || clientsLoading}>{clientBusy ? 'Traitement…' : 'Exporter CSV'}</button>
@@ -785,6 +811,39 @@ function App() {
                   {editingClientId && <button className="secondary-button" type="button" onClick={cancelClientEdit} disabled={clientBusy}>Annuler</button>}
                 </div>
               </form>}
+              {clientImportPreview && <section className="client-import-preview">
+                <div className="panel-header">
+                  <div>
+                    <h3>Aperçu : {clientImportPreview.fileName}</h3>
+                    <p>{clientImportPreview.rows.filter((row) => !row.errors.length).length} ligne(s) prête(s) · {clientImportPreview.rows.filter((row) => row.errors.length).length} à corriger</p>
+                  </div>
+                  <button className="text-button" type="button" onClick={() => setClientImportPreview(null)} disabled={clientBusy}>Fermer</button>
+                </div>
+                <div className="client-import-table-wrap">
+                  <table className="client-import-table">
+                    <thead><tr><th>Ligne</th><th>Nom</th><th>Courriel</th><th>État</th><th>Détail</th></tr></thead>
+                    <tbody>{clientImportPreview.rows.slice(0, 50).map((row) => (
+                      <tr key={row.line} className={row.errors.length ? 'invalid' : 'valid'}>
+                        <td>{row.line}</td>
+                        <td>{row.item.name || '—'}</td>
+                        <td>{row.item.email || '—'}</td>
+                        <td>{row.errors.length ? 'À corriger' : 'Prête'}</td>
+                        <td>{row.errors.join(' · ') || 'Aucune erreur'}</td>
+                      </tr>
+                    ))}</tbody>
+                  </table>
+                </div>
+                {clientImportPreview.rows.length > 50 && <p className="client-import-note">Les 50 premières lignes sont affichées sur {clientImportPreview.rows.length}.</p>}
+                <div className="client-import-actions">
+                  <p>Les lignes invalides seront ignorées. Corrige le CSV puis sélectionne-le à nouveau pour les inclure.</p>
+                  <div>
+                    <button className="secondary-button" type="button" onClick={() => setClientImportPreview(null)} disabled={clientBusy}>Annuler</button>
+                    <button className="primary-button" type="button" onClick={confirmClientImport} disabled={clientBusy || !clientImportPreview.rows.some((row) => !row.errors.length)}>
+                      {clientBusy ? 'Import en cours…' : `Importer ${clientImportPreview.rows.filter((row) => !row.errors.length).length} client(s) valide(s)`}
+                    </button>
+                  </div>
+                </div>
+              </section>}
               {clientMessage && <p className="auth-message">{clientMessage}</p>}
               {clientsLoading ? <p>Chargement des clients…</p> : (
                 <div className="client-list">
@@ -901,12 +960,15 @@ function parseClientsCsv(text) {
       field += character
     }
   }
+  if (quoted) throw new Error('Le CSV contient un guillemet non fermé.')
   if (field || row.length) {
     row.push(field)
     rows.push(row)
   }
 
-  const nonEmptyRows = rows.filter((values) => values.some((value) => value.trim()))
+  const nonEmptyRows = rows
+    .map((values, index) => ({ values, line: index + 1 }))
+    .filter(({ values }) => values.some((value) => value.trim()))
   if (nonEmptyRows.length < 2) throw new Error('Le fichier CSV ne contient aucun client.')
   if (nonEmptyRows.length - 1 > 500) throw new Error('L’import est limité à 500 clients par fichier.')
 
@@ -922,10 +984,10 @@ function parseClientsCsv(text) {
     notes: 'notes',
   }
   const normalizeHeader = (value) => value.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')
-  const headers = nonEmptyRows[0].map((value) => headerAliases[normalizeHeader(value)] ?? null)
+  const headers = nonEmptyRows[0].values.map((value) => headerAliases[normalizeHeader(value)] ?? null)
   if (!headers.includes('name')) throw new Error('Le fichier doit contenir une colonne « Nom » ou « name ».')
 
-  return nonEmptyRows.slice(1).map((values) => {
+  return nonEmptyRows.slice(1).map(({ values, line }) => {
     const item = {}
     headers.forEach((key, index) => {
       if (!key) return
@@ -933,8 +995,31 @@ function parseClientsCsv(text) {
       if (key === 'type' && !value) return
       item[key] = value || null
     })
-    return item
+    return { line, item, errors: validateClientImportRow(item) }
   })
+}
+
+function validateClientImportRow(item) {
+  const errors = []
+  if (typeof item.name !== 'string' || !item.name.trim() || item.name.trim().length > 180) {
+    errors.push('Nom obligatoire, 180 caractères maximum')
+  }
+  if (item.type != null && !['individual', 'business'].includes(item.type)) {
+    errors.push('Type invalide (individual ou business)')
+  }
+
+  const maxLengths = { email: 320, phone: 40, taxIdentifier: 80, address: 255, city: 100, notes: 5000 }
+  for (const [field, maxLength] of Object.entries(maxLengths)) {
+    const value = item[field]
+    if (value != null && value.length > maxLength) errors.push(`${field} dépasse ${maxLength} caractères`)
+  }
+  if (item.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.email)) {
+    errors.push('Courriel invalide')
+  }
+  if (item.countryCode != null && !/^[a-zA-Z]{2}$/.test(item.countryCode)) {
+    errors.push('Code pays invalide (2 lettres ISO)')
+  }
+  return errors
 }
 
 async function requestBackend(session, path, options = {}) {
