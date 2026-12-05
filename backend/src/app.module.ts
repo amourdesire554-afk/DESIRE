@@ -6,6 +6,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { AuthModule } from './auth/auth.module.js';
+import { ClientsModule } from './clients/clients.module.js';
 import { EtablissementsModule } from './etablissements/etablissements.module.js';
 import { EntreprisesModule } from './entreprises/entreprises.module.js';
 import { OrganisationsModule } from './organisations/organisations.module.js';
@@ -34,6 +35,7 @@ import { OrganisationsModule } from './organisations/organisations.module.js';
     EtablissementsModule,
     OrganisationsModule,
     AuthModule,
+    ClientsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

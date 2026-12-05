@@ -6,6 +6,7 @@ import { OrganisationMembreEntity } from './entities/organisation-membre.entity.
 import { UtilisateurEntity } from '../utilisateurs/entities/utilisateur.entity.js';
 import { OrganisationsController } from './organisations.controller.js';
 import { OrganisationsService } from './organisations.service.js';
+import { OrganisationMembershipGuard } from './organisation-membership.guard.js';
 
 @Module({
   imports: [
@@ -16,7 +17,7 @@ import { OrganisationsService } from './organisations.service.js';
     ]),
   ],
   controllers: [OrganisationsController],
-  providers: [OrganisationsService],
+  providers: [OrganisationsService, OrganisationMembershipGuard],
   exports: [TypeOrmModule],
 })
 export class OrganisationsModule {}

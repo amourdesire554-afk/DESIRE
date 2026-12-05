@@ -1,14 +1,16 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
+  NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
 
 import type { AuthenticatedUser } from '../auth/authenticated-user.js';
 import { UtilisateurEntity } from '../utilisateurs/entities/utilisateur.entity.js';
-import { OrganisationMembreEntity } from './entities/organisation-membre.entity.js';
+import { ORGANISATION_ROLES, OrganisationMembreEntity, type OrganisationRole } from './entities/organisation-membre.entity.js';
 import { OrganisationEntity } from './entities/organisation.entity.js';
 
 @Injectable()
@@ -105,6 +107,88 @@ export class OrganisationsService {
 
       throw error;
     }
+  }
+
+  async listMembers(organisationId: string) {
+    const members = await this.membreRepository.find({
+      where: { organisation: { id: organisationId } },
+      relations: { utilisateur: true },
+      order: { createdAt: 'ASC' },
+    });
+
+    return members.map((member) => ({
+      id: member.id,
+      email: member.utilisateur.email,
+      nomComplet: member.utilisateur.nomComplet,
+      role: member.role,
+      createdAt: member.createdAt,
+    }));
+  }
+
+  async addMember(
+    organisationId: string,
+    actor: AuthenticatedUser,
+    input: { email?: unknown; role?: unknown },
+  ) {
+    const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
+    const role = input.role;
+    if (!email || !email.includes('@') || !ORGANISATION_ROLES.includes(role as OrganisationRole)) {
+      throw new BadRequestException('Indique une adresse courriel valide et un rôle autorisé.');
+    }
+
+    const actorMembership = await this.membreRepository.findOne({
+      where: { utilisateur: { id: actor.id }, organisation: { id: organisationId } },
+    });
+    if (!actorMembership) throw new ForbiddenException();
+    if ((role === 'owner' || role === 'admin') && actorMembership.role !== 'owner') {
+      throw new ForbiddenException('Seul un propriétaire peut attribuer les rôles propriétaire ou administrateur.');
+    }
+
+    const user = await this.dataSource.getRepository(UtilisateurEntity).findOneBy({ email });
+    if (!user) {
+      throw new NotFoundException('Cette personne doit d’abord se connecter une fois à DESIRE CHOP avant d’être ajoutée.');
+    }
+    const existing = await this.membreRepository.findOne({
+      where: { utilisateur: { id: user.id }, organisation: { id: organisationId } },
+    });
+    if (existing) throw new ConflictException('Cette personne est déjà membre de l’organisation.');
+
+    const membership = await this.membreRepository.save(
+      this.membreRepository.create({ utilisateur: user, organisation: { id: organisationId } as OrganisationEntity, role: role as OrganisationRole }),
+    );
+    return { id: membership.id, email: user.email, nomComplet: user.nomComplet, role: membership.role, createdAt: membership.createdAt };
+  }
+
+  async updateMemberRole(
+    organisationId: string,
+    memberId: string,
+    actor: AuthenticatedUser,
+    nextRole: unknown,
+  ) {
+    if (!ORGANISATION_ROLES.includes(nextRole as OrganisationRole)) {
+      throw new BadRequestException('Le rôle demandé n’est pas autorisé.');
+    }
+    const actorMembership = await this.membreRepository.findOne({
+      where: { utilisateur: { id: actor.id }, organisation: { id: organisationId } },
+    });
+    if (!actorMembership) throw new ForbiddenException();
+    if ((nextRole === 'owner' || nextRole === 'admin') && actorMembership.role !== 'owner') {
+      throw new ForbiddenException('Seul un propriétaire peut attribuer les rôles propriétaire ou administrateur.');
+    }
+    const target = await this.membreRepository.findOne({
+      where: { id: memberId, organisation: { id: organisationId } },
+    });
+    if (!target) throw new NotFoundException('Membre introuvable dans cette organisation.');
+    if (target.role === 'owner' && nextRole !== 'owner') {
+      const owners = await this.membreRepository.count({
+        where: { organisation: { id: organisationId }, role: 'owner' },
+      });
+      if (owners <= 1) throw new ConflictException('L’organisation doit conserver au moins un propriétaire.');
+      if (actorMembership.role !== 'owner') throw new ForbiddenException('Seul un propriétaire peut modifier un autre propriétaire.');
+    }
+    target.role = nextRole as OrganisationRole;
+    const saved = await this.membreRepository.save(target);
+    return { id: saved.id, role: saved.role };
   }
 
   private toSlug(value: string): string {
