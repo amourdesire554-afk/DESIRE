@@ -63,10 +63,11 @@ const CLIENT_PAGE_SIZE = 25
 
 function App() {
   const [activePage, setActivePage] = useState('Tableau de bord')
+  const activePageRef = useRef(activePage)
   const [search, setSearch] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
   const [session, setSession] = useState(null)
-  const [authReady, setAuthReady] = useState(false)
+  const [authReady, setAuthReady] = useState(!supabase)
   const [authMode, setAuthMode] = useState('login')
   const [authEmail, setAuthEmail] = useState('')
   const [authPassword, setAuthPassword] = useState('')
@@ -101,17 +102,39 @@ function App() {
   const clientFileInput = useRef(null)
 
   useEffect(() => {
-    if (!supabase) {
-      setAuthReady(true)
-      return undefined
-    }
+    activePageRef.current = activePage
+  }, [activePage])
+
+  useEffect(() => {
+    if (!supabase) return undefined
 
     supabase.auth.getSession().then(({ data }) => {
+      if (data.session) {
+        setOrganisationsLoading(true)
+        setOrganisationsError('')
+        if (activePageRef.current === 'Utilisateurs') setMemberBusy(true)
+        if (activePageRef.current === 'Clients') setClientsLoading(true)
+      } else {
+        setOrganisations([])
+        setOrganisation(null)
+        setOrganisationsError('')
+      }
       setSession(data.session)
       setAuthReady(true)
     })
 
     const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (nextSession) {
+        setOrganisationsLoading(true)
+        setOrganisationsError('')
+        if (activePageRef.current === 'Utilisateurs') setMemberBusy(true)
+        if (activePageRef.current === 'Clients') setClientsLoading(true)
+      } else {
+        setOrganisationsLoading(false)
+        setOrganisations([])
+        setOrganisation(null)
+        setOrganisationsError('')
+      }
       setSession(nextSession)
     })
 
@@ -119,16 +142,9 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (!session) {
-      setOrganisations([])
-      setOrganisation(null)
-      setOrganisationsError('')
-      return undefined
-    }
+    if (!session) return undefined
 
     let cancelled = false
-    setOrganisationsLoading(true)
-    setOrganisationsError('')
 
     requestBackend(session, '/auth/me')
       .then(() => requestBackend(session, '/organisations'))
@@ -157,8 +173,6 @@ function App() {
   useEffect(() => {
     if (!session || !organisation || activePage !== 'Utilisateurs') return undefined
     let cancelled = false
-    setMemberBusy(true)
-    setMemberMessage('')
     requestBackend(session, `/organisations/${organisation.id}/membres`)
       .then((items) => { if (!cancelled) setMembers(Array.isArray(items) ? items : []) })
       .catch((error) => { if (!cancelled) setMemberMessage(error.message) })
@@ -169,7 +183,6 @@ function App() {
   useEffect(() => {
     if (!session || !organisation || activePage !== 'Clients') return undefined
     let cancelled = false
-    setClientsLoading(true)
     const timer = window.setTimeout(() => {
       const params = new URLSearchParams({
         status: clientStatusFilter,
@@ -293,6 +306,7 @@ function App() {
       if (!editingClientId) {
         setClientPage(0)
       }
+      setClientsLoading(true)
       setClientReloadKey((current) => current + 1)
       setClientName('')
       setClientEmail('')
@@ -342,6 +356,7 @@ function App() {
       }
       if (editingClientId === client.id) cancelClientEdit()
       setClientMessage(status === 'archived' ? 'Client archivé.' : 'Client réactivé.')
+      setClientsLoading(true)
       setClientReloadKey((current) => current + 1)
     } catch (error) {
       setClientMessage(error.message || 'Impossible de modifier le statut du client.')
@@ -375,12 +390,16 @@ function App() {
       const errorSummary = rowErrors.slice(0, 5).map((error) => `Ligne ${error.row} : ${error.message}`).join(' · ')
       setClientMessage(`Import terminé : ${imported} client${imported > 1 ? 's' : ''} importé${imported > 1 ? 's' : ''}${failed ? `, ${failed} ligne${failed > 1 ? 's' : ''} ignorée${failed > 1 ? 's' : ''}` : ''}.${errorSummary ? ` ${errorSummary}` : ''}`)
       setClientPage(0)
+      setClientsLoading(true)
       setClientReloadKey((current) => current + 1)
     } catch (error) {
       setClientMessage(imported || failed
         ? `Import interrompu après ${imported} client${imported > 1 ? 's' : ''} importé${imported > 1 ? 's' : ''} : ${error.message}`
         : error.message || 'Impossible d’importer ce fichier CSV.')
-      if (imported || failed) setClientReloadKey((current) => current + 1)
+      if (imported || failed) {
+        setClientsLoading(true)
+        setClientReloadKey((current) => current + 1)
+      }
     } finally {
       setClientBusy(false)
     }
@@ -555,7 +574,11 @@ function App() {
             <span>Rôle : {organisation.role}</span>
           </div>
           {organisations.length > 1 && (
-            <select aria-label="Organisation active" value={organisation.id} onChange={(event) => setOrganisation(organisations.find((item) => item.id === event.target.value))}>
+            <select aria-label="Organisation active" value={organisation.id} onChange={(event) => {
+              setOrganisation(organisations.find((item) => item.id === event.target.value))
+              if (activePage === 'Utilisateurs') { setMemberBusy(true); setMemberMessage('') }
+              if (activePage === 'Clients') { setClientsLoading(true); setClientMessage('') }
+            }}>
               {organisations.map((item) => <option key={item.id} value={item.id}>{item.nom}</option>)}
             </select>
           )}
@@ -570,6 +593,8 @@ function App() {
                   key={item.name}
                   className={`nav-item ${activePage === item.name ? 'active' : ''}`}
                   onClick={() => {
+                    if (item.name === 'Utilisateurs') { setMemberBusy(true); setMemberMessage('') }
+                    if (item.name === 'Clients') { setClientsLoading(true); setClientMessage('') }
                     setActivePage(item.name)
                     setMenuOpen(false)
                   }}
@@ -622,6 +647,7 @@ function App() {
                 onChange={(event) => {
                   setSearch(event.target.value)
                   setClientPage(0)
+                  if (activePage === 'Clients') setClientsLoading(true)
                 }}
               />
               <kbd>⌘ K</kbd>
@@ -738,6 +764,8 @@ function App() {
                     <select value={clientStatusFilter} onChange={(event) => {
                       setClientStatusFilter(event.target.value)
                       setClientPage(0)
+                      setClientsLoading(true)
+                      setClientMessage('')
                     }}>
                       <option value="active">Clients actifs</option>
                       <option value="archived">Clients archivés</option>
@@ -778,9 +806,9 @@ function App() {
               {clientTotal > 0 && <div className="client-pagination">
                 <span>Affichage de {clientPage * CLIENT_PAGE_SIZE + 1} à {clientPage * CLIENT_PAGE_SIZE + clients.length} sur {clientTotal}</span>
                 <div>
-                  <button className="secondary-button" type="button" onClick={() => setClientPage((current) => Math.max(0, current - 1))} disabled={clientBusy || clientsLoading || clientPage === 0}>Précédent</button>
+                  <button className="secondary-button" type="button" onClick={() => { setClientsLoading(true); setClientPage((current) => Math.max(0, current - 1)) }} disabled={clientBusy || clientsLoading || clientPage === 0}>Précédent</button>
                   <span>Page {clientPage + 1} sur {Math.ceil(clientTotal / CLIENT_PAGE_SIZE)}</span>
-                  <button className="secondary-button" type="button" onClick={() => setClientPage((current) => current + 1)} disabled={clientBusy || clientsLoading || (clientPage + 1) * CLIENT_PAGE_SIZE >= clientTotal}>Suivant</button>
+                  <button className="secondary-button" type="button" onClick={() => { setClientsLoading(true); setClientPage((current) => current + 1) }} disabled={clientBusy || clientsLoading || (clientPage + 1) * CLIENT_PAGE_SIZE >= clientTotal}>Suivant</button>
                 </div>
               </div>}
             </section>

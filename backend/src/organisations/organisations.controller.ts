@@ -5,7 +5,6 @@ import type { AuthenticatedUser } from '../auth/authenticated-user.js';
 import { OrganisationsService } from './organisations.service.js';
 import { OrganisationMembershipGuard } from './organisation-membership.guard.js';
 import { RequireOrganisationRoles } from './organisation-roles.decorator.js';
-import type { OrganisationRole } from './entities/organisation-membre.entity.js';
 
 @Controller('organisations')
 export class OrganisationsController {
