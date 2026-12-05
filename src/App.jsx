@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { backendUrl, supabase } from './lib/supabase.js'
 import './App.css'
 
@@ -98,6 +98,7 @@ function App() {
   const [clientTaxIdentifier, setClientTaxIdentifier] = useState('')
   const [clientMessage, setClientMessage] = useState('')
   const [clientBusy, setClientBusy] = useState(false)
+  const clientFileInput = useRef(null)
 
   useEffect(() => {
     if (!supabase) {
@@ -344,6 +345,89 @@ function App() {
       setClientReloadKey((current) => current + 1)
     } catch (error) {
       setClientMessage(error.message || 'Impossible de modifier le statut du client.')
+    } finally {
+      setClientBusy(false)
+    }
+  }
+
+  async function importClients(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+
+    setClientBusy(true)
+    setClientMessage('')
+    let imported = 0
+    let failed = 0
+    const rowErrors = []
+    try {
+      if (file.size > 10 * 1024 * 1024) throw new Error('Le fichier CSV doit faire moins de 10 Mo.')
+      const items = parseClientsCsv(await file.text())
+      for (let offset = 0; offset < items.length; offset += 15) {
+        const result = await requestBackend(session, `/organisations/${organisation.id}/clients/import`, {
+          method: 'POST',
+          body: JSON.stringify({ items: items.slice(offset, offset + 15) }),
+        })
+        imported += result.imported ?? 0
+        failed += result.failed ?? 0
+        rowErrors.push(...(result.errors ?? []).map((error) => ({ ...error, row: error.row + offset })))
+      }
+      const errorSummary = rowErrors.slice(0, 5).map((error) => `Ligne ${error.row} : ${error.message}`).join(' · ')
+      setClientMessage(`Import terminé : ${imported} client${imported > 1 ? 's' : ''} importé${imported > 1 ? 's' : ''}${failed ? `, ${failed} ligne${failed > 1 ? 's' : ''} ignorée${failed > 1 ? 's' : ''}` : ''}.${errorSummary ? ` ${errorSummary}` : ''}`)
+      setClientPage(0)
+      setClientReloadKey((current) => current + 1)
+    } catch (error) {
+      setClientMessage(imported || failed
+        ? `Import interrompu après ${imported} client${imported > 1 ? 's' : ''} importé${imported > 1 ? 's' : ''} : ${error.message}`
+        : error.message || 'Impossible d’importer ce fichier CSV.')
+      if (imported || failed) setClientReloadKey((current) => current + 1)
+    } finally {
+      setClientBusy(false)
+    }
+  }
+
+  async function exportClients() {
+    setClientBusy(true)
+    setClientMessage('')
+    try {
+      const items = []
+      let offset = 0
+      let totalCount = 0
+      while (true) {
+        const params = new URLSearchParams({
+          status: clientStatusFilter,
+          limit: '100',
+          offset: String(offset),
+        })
+        if (search.trim()) params.set('search', search.trim())
+        const result = await requestBackend(session, `/organisations/${organisation.id}/clients?${params.toString()}`)
+        totalCount = Number(result.total) || 0
+        if (totalCount > 100_000) throw new Error('L’export est limité à 100 000 clients par fichier.')
+        const pageItems = Array.isArray(result.items) ? result.items : []
+        items.push(...pageItems)
+        offset += pageItems.length
+        if (!pageItems.length || items.length >= totalCount) break
+      }
+
+      const columns = [
+        ['Nom', 'name'], ['Type', 'type'], ['Courriel', 'email'], ['Téléphone', 'phone'],
+        ['Identifiant fiscal', 'taxIdentifier'], ['Adresse', 'address'], ['Ville', 'city'],
+        ['Code pays', 'countryCode'], ['Notes', 'notes'],
+      ]
+      const quote = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`
+      const csv = '\uFEFF' + [
+        columns.map(([label]) => quote(label)).join(';'),
+        ...items.map((client) => columns.map(([, key]) => quote(client[key])).join(';')),
+      ].join('\r\n')
+      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `clients-${clientStatusFilter}-${new Date().toISOString().slice(0, 10)}.csv`
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 0)
+      setClientMessage(`${items.length} client${items.length > 1 ? 's' : ''} exporté${items.length > 1 ? 's' : ''}.`)
+    } catch (error) {
+      setClientMessage(error.message || 'Impossible d’exporter les clients.')
     } finally {
       setClientBusy(false)
     }
@@ -645,6 +729,11 @@ function App() {
               <div className="panel-header">
                 <div><h3>Répertoire clients</h3><p>Les clients sont isolés dans l’organisation active.</p></div>
                 <div className="client-tools">
+                  <input ref={clientFileInput} className="visually-hidden" type="file" accept=".csv,text/csv" onChange={importClients} disabled={clientBusy} />
+                  <div className="client-transfer">
+                    <button className="secondary-button" type="button" onClick={() => clientFileInput.current?.click()} disabled={clientBusy}>Importer CSV</button>
+                    <button className="secondary-button" type="button" onClick={exportClients} disabled={clientBusy || clientsLoading}>{clientBusy ? 'Traitement…' : 'Exporter CSV'}</button>
+                  </div>
                   <label className="client-filter">Afficher
                     <select value={clientStatusFilter} onChange={(event) => {
                       setClientStatusFilter(event.target.value)
@@ -748,6 +837,76 @@ function Brand() {
       </div>
     </div>
   )
+}
+
+function parseClientsCsv(text) {
+  const source = text.replace(/^\uFEFF/, '')
+  const firstLine = source.split(/\r?\n/, 1)[0] ?? ''
+  const delimiter = (firstLine.match(/;/g) ?? []).length > (firstLine.match(/,/g) ?? []).length ? ';' : ','
+  const rows = []
+  let row = []
+  let field = ''
+  let quoted = false
+
+  for (let index = 0; index < source.length; index += 1) {
+    const character = source[index]
+    if (quoted) {
+      if (character === '"' && source[index + 1] === '"') {
+        field += '"'
+        index += 1
+      } else if (character === '"') {
+        quoted = false
+      } else {
+        field += character
+      }
+    } else if (character === '"') {
+      quoted = true
+    } else if (character === delimiter) {
+      row.push(field)
+      field = ''
+    } else if (character === '\n') {
+      row.push(field)
+      rows.push(row)
+      row = []
+      field = ''
+    } else if (character !== '\r') {
+      field += character
+    }
+  }
+  if (field || row.length) {
+    row.push(field)
+    rows.push(row)
+  }
+
+  const nonEmptyRows = rows.filter((values) => values.some((value) => value.trim()))
+  if (nonEmptyRows.length < 2) throw new Error('Le fichier CSV ne contient aucun client.')
+  if (nonEmptyRows.length - 1 > 500) throw new Error('L’import est limité à 500 clients par fichier.')
+
+  const headerAliases = {
+    name: 'name', nom: 'name',
+    type: 'type',
+    email: 'email', courriel: 'email',
+    phone: 'phone', telephone: 'phone',
+    taxidentifier: 'taxIdentifier', tax_identifier: 'taxIdentifier', identifiant_fiscal: 'taxIdentifier',
+    address: 'address', adresse: 'address',
+    city: 'city', ville: 'city',
+    countrycode: 'countryCode', country_code: 'countryCode', code_pays: 'countryCode',
+    notes: 'notes',
+  }
+  const normalizeHeader = (value) => value.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')
+  const headers = nonEmptyRows[0].map((value) => headerAliases[normalizeHeader(value)] ?? null)
+  if (!headers.includes('name')) throw new Error('Le fichier doit contenir une colonne « Nom » ou « name ».')
+
+  return nonEmptyRows.slice(1).map((values) => {
+    const item = {}
+    headers.forEach((key, index) => {
+      if (!key) return
+      const value = (values[index] ?? '').trim()
+      if (key === 'type' && !value) return
+      item[key] = value || null
+    })
+    return item
+  })
 }
 
 async function requestBackend(session, path, options = {}) {

@@ -60,6 +60,40 @@ export class ClientsService {
     return this.clients.save(client);
   }
 
+  async importMany(organisationId: string, input: Record<string, unknown>) {
+    if (!Array.isArray(input.items) || input.items.length === 0 || input.items.length > 500) {
+      throw new BadRequestException('L’import doit contenir entre 1 et 500 clients.');
+    }
+
+    const clients: ClientEntity[] = [];
+    const errors: Array<{ row: number; message: string }> = [];
+
+    input.items.forEach((item: unknown, index: number) => {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+        errors.push({ row: index + 2, message: 'La ligne ne contient pas un client valide.' });
+        return;
+      }
+
+      try {
+        const values = this.validateInput(item as Record<string, unknown>, false);
+        clients.push(this.clients.create({
+          ...values,
+          organisation: { id: organisationId },
+        }));
+      } catch (error) {
+        errors.push({
+          row: index + 2,
+          message: error instanceof BadRequestException
+            ? error.message
+            : 'Les données de cette ligne sont invalides.',
+        });
+      }
+    });
+
+    if (clients.length > 0) await this.clients.save(clients);
+    return { imported: clients.length, failed: errors.length, errors };
+  }
+
   async update(
     organisationId: string,
     clientId: string,

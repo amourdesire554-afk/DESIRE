@@ -29,6 +29,15 @@ export class ClientsController {
     return this.clientsService.create(organisationId, body);
   }
 
+  @Post('import')
+  @RequireOrganisationRoles('owner', 'admin', 'manager', 'staff')
+  importMany(
+    @Param('organisationId') organisationId: string,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.clientsService.importMany(organisationId, body);
+  }
+
   @Patch(':clientId')
   @RequireOrganisationRoles('owner', 'admin', 'manager', 'staff')
   update(
