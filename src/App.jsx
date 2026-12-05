@@ -59,6 +59,8 @@ const metrics = [
   { label: 'Produits en stock', value: '0', change: 'Références enregistrées', icon: '◇' },
 ]
 
+const CLIENT_PAGE_SIZE = 25
+
 function App() {
   const [activePage, setActivePage] = useState('Tableau de bord')
   const [search, setSearch] = useState('')
@@ -83,6 +85,9 @@ function App() {
   const [memberMessage, setMemberMessage] = useState('')
   const [memberBusy, setMemberBusy] = useState(false)
   const [clients, setClients] = useState([])
+  const [clientTotal, setClientTotal] = useState(0)
+  const [clientPage, setClientPage] = useState(0)
+  const [clientReloadKey, setClientReloadKey] = useState(0)
   const [clientsLoading, setClientsLoading] = useState(false)
   const [clientStatusFilter, setClientStatusFilter] = useState('active')
   const [editingClientId, setEditingClientId] = useState(null)
@@ -164,15 +169,24 @@ function App() {
     if (!session || !organisation || activePage !== 'Clients') return undefined
     let cancelled = false
     setClientsLoading(true)
-    setClientMessage('')
-    requestBackend(session, `/organisations/${organisation.id}/clients?status=${clientStatusFilter}`)
-      .then((result) => {
-        if (!cancelled) setClients(Array.isArray(result.items) ? result.items : [])
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams({
+        status: clientStatusFilter,
+        limit: String(CLIENT_PAGE_SIZE),
+        offset: String(clientPage * CLIENT_PAGE_SIZE),
       })
-      .catch((error) => { if (!cancelled) setClientMessage(error.message) })
-      .finally(() => { if (!cancelled) setClientsLoading(false) })
-    return () => { cancelled = true }
-  }, [session, organisation, activePage, clientStatusFilter])
+      if (search.trim()) params.set('search', search.trim())
+      requestBackend(session, `/organisations/${organisation.id}/clients?${params.toString()}`)
+        .then((result) => {
+          if (cancelled) return
+          setClients(Array.isArray(result.items) ? result.items : [])
+          setClientTotal(Number.isFinite(result.total) ? result.total : 0)
+        })
+        .catch((error) => { if (!cancelled) setClientMessage(error.message) })
+        .finally(() => { if (!cancelled) setClientsLoading(false) })
+    }, 250)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [session, organisation, activePage, clientStatusFilter, clientPage, clientReloadKey, search])
 
   async function submitAuthentication(event) {
     event.preventDefault()
@@ -265,7 +279,7 @@ function App() {
     setClientMessage('')
     try {
       const url = `/organisations/${organisation.id}/clients${editingClientId ? `/${editingClientId}` : ''}`
-      const saved = await requestBackend(session, url, {
+      await requestBackend(session, url, {
         method: editingClientId ? 'PATCH' : 'POST',
         body: JSON.stringify({
           name: clientName.trim(),
@@ -275,9 +289,10 @@ function App() {
           taxIdentifier: clientTaxIdentifier.trim() || null,
         }),
       })
-      setClients((current) => editingClientId
-        ? current.map((client) => client.id === saved.id ? saved : client)
-        : [saved, ...current])
+      if (!editingClientId) {
+        setClientPage(0)
+      }
+      setClientReloadKey((current) => current + 1)
       setClientName('')
       setClientEmail('')
       setClientPhone('')
@@ -320,9 +335,13 @@ function App() {
         method: 'PATCH',
         body: JSON.stringify({ status }),
       })
-      setClients((current) => current.filter((item) => item.id !== client.id))
+      const nextTotal = Math.max(0, clientTotal - 1)
+      if (clientPage > 0 && clientPage * CLIENT_PAGE_SIZE >= nextTotal) {
+        setClientPage((current) => Math.max(0, current - 1))
+      }
       if (editingClientId === client.id) cancelClientEdit()
       setClientMessage(status === 'archived' ? 'Client archivé.' : 'Client réactivé.')
+      setClientReloadKey((current) => current + 1)
     } catch (error) {
       setClientMessage(error.message || 'Impossible de modifier le statut du client.')
     } finally {
@@ -516,7 +535,10 @@ function App() {
                 type="search"
                 placeholder="Rechercher..."
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
+                onChange={(event) => {
+                  setSearch(event.target.value)
+                  setClientPage(0)
+                }}
               />
               <kbd>⌘ K</kbd>
             </label>
@@ -624,12 +646,15 @@ function App() {
                 <div><h3>Répertoire clients</h3><p>Les clients sont isolés dans l’organisation active.</p></div>
                 <div className="client-tools">
                   <label className="client-filter">Afficher
-                    <select value={clientStatusFilter} onChange={(event) => setClientStatusFilter(event.target.value)}>
+                    <select value={clientStatusFilter} onChange={(event) => {
+                      setClientStatusFilter(event.target.value)
+                      setClientPage(0)
+                    }}>
                       <option value="active">Clients actifs</option>
                       <option value="archived">Clients archivés</option>
                     </select>
                   </label>
-                  <span className="client-count">{clients.length} client{clients.length > 1 ? 's' : ''}</span>
+                  <span className="client-count">{clientTotal} client{clientTotal > 1 ? 's' : ''}</span>
                 </div>
               </div>
               {clientStatusFilter === 'active' && <form className="client-form" onSubmit={createClient}>
@@ -646,7 +671,7 @@ function App() {
               {clientMessage && <p className="auth-message">{clientMessage}</p>}
               {clientsLoading ? <p>Chargement des clients…</p> : (
                 <div className="client-list">
-                  {clients.filter((client) => `${client.name} ${client.email ?? ''} ${client.phone ?? ''} ${client.taxIdentifier ?? ''}`.toLowerCase().includes(search.trim().toLowerCase())).map((client) => (
+                  {clients.map((client) => (
                     <article className="client-row" key={client.id}>
                       <div className="client-avatar">{client.name.slice(0, 1).toUpperCase()}</div>
                       <div className="client-main"><strong>{client.name}</strong><span>{client.type === 'business' ? 'Entreprise' : 'Particulier'}</span></div>
@@ -658,9 +683,17 @@ function App() {
                       </div>
                     </article>
                   ))}
-                  {!clients.length && !clientMessage && <div className="empty-orders"><span>♙</span><strong>{clientStatusFilter === 'archived' ? 'Aucun client archivé' : 'Aucun client enregistré'}</strong><p>{clientStatusFilter === 'archived' ? 'Les clients archivés apparaîtront ici.' : 'Ajoute le premier client de ton organisation avec le formulaire ci-dessus.'}</p></div>}
+                  {!clients.length && !clientMessage && <div className="empty-orders"><span>♙</span><strong>{search.trim() ? 'Aucun résultat' : clientStatusFilter === 'archived' ? 'Aucun client archivé' : 'Aucun client enregistré'}</strong><p>{search.trim() ? `Aucun client ne correspond à « ${search.trim()} ».` : clientStatusFilter === 'archived' ? 'Les clients archivés apparaîtront ici.' : 'Ajoute le premier client de ton organisation avec le formulaire ci-dessus.'}</p></div>}
                 </div>
               )}
+              {clientTotal > 0 && <div className="client-pagination">
+                <span>Affichage de {clientPage * CLIENT_PAGE_SIZE + 1} à {clientPage * CLIENT_PAGE_SIZE + clients.length} sur {clientTotal}</span>
+                <div>
+                  <button className="secondary-button" type="button" onClick={() => setClientPage((current) => Math.max(0, current - 1))} disabled={clientBusy || clientsLoading || clientPage === 0}>Précédent</button>
+                  <span>Page {clientPage + 1} sur {Math.ceil(clientTotal / CLIENT_PAGE_SIZE)}</span>
+                  <button className="secondary-button" type="button" onClick={() => setClientPage((current) => current + 1)} disabled={clientBusy || clientsLoading || (clientPage + 1) * CLIENT_PAGE_SIZE >= clientTotal}>Suivant</button>
+                </div>
+              </div>}
             </section>
           ) : activePage === 'Utilisateurs' ? (
             <section className="panel members-panel">
